@@ -301,7 +301,7 @@
 
     <button id="photo-scan-btn" onclick="triggerPhotoScan()">📷 點擊拍照掃描 QR Code</button>
 
-    <p class="hint">將學生 QR Code 對準框內即可自動打卡</p>
+    <p class="hint">將學生 QR Code 對準框內或使用掃碼槍即可自動打卡</p>
 
     <div id="log-list"></div>
   </div>
@@ -319,6 +319,9 @@
 
       // 同一個 QR Code 的冷卻時間（毫秒），防止重複提交
       cooldownMs: 5000,
+
+      // USB-HID 掃碼槍字元輸入最大間隔（毫秒）
+      hidMaxGapMs: 80,
     };
     // ───────────────────────────────────────────────────────────────────────────
 
@@ -342,12 +345,12 @@
     }
 
     function usePhotoMode() {
-      // 隱藏 LINE 提示，進入主畫面（拍照模式）
+      // 隱藏 LINE 提示，進入主畫面（拍照模式 + 仍支援 HID 掃碼槍）
       document.getElementById("line-screen").style.display = "none";
       document.getElementById("main-screen").style.display = "flex";
       document.getElementById("camera-wrapper").style.display = "none";
       document.getElementById("photo-scan-btn").classList.add("show");
-      document.querySelector(".hint").textContent = "點擊按鈕，拍下 QR Code 即可掃描";
+      document.querySelector(".hint").textContent = "點擊按鈕拍照，或直接使用掃碼槍掃描";
     }
 
     function triggerPhotoScan() {
@@ -370,7 +373,7 @@
           inversionAttempts: "dontInvert",
         });
         if (qr && qr.data) {
-          handleQRCode(qr.data);
+          handleQRCode(qr.data, "拍照");
         } else {
           showToast("無法從照片中識別 QR Code，請重新拍攝", "error");
         }
@@ -433,7 +436,7 @@
       const now  = new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       const item = document.createElement("div");
       item.className = `log-item ${status === "dup" ? "dup" : status === "err" ? "err" : ""}`;
-      const tag = status === "ok" ? `<span class="tag">${escHtml(scanType)}</span>` : "";
+      const tag = status === "ok" && scanType ? `<span class="tag">${escHtml(scanType)}</span>` : "";
       item.innerHTML = `<span class="name">${escHtml(name)}</span><span class="tag">${escHtml(id)}</span>${tag}<span class="time">${now}</span>`;
       list.prepend(item);
     }
@@ -441,6 +444,41 @@
     function escHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
     }
+
+    // ─── USB-HID 鍵盤掃碼槍監聽（與相機/拍照雙通道並行） ─────────────────────
+    let hidBuffer = "";
+    let hidLastTime = 0;
+
+    window.addEventListener("keydown", (e) => {
+      const active = document.activeElement;
+      const tag = active?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || active?.isContentEditable) {
+        return;
+      }
+      if (document.getElementById("main-screen").style.display === "none") {
+        return;
+      }
+
+      const now = Date.now();
+      if (now - hidLastTime > CONFIG.hidMaxGapMs) {
+        hidBuffer = "";
+      }
+      hidLastTime = now;
+
+      if (e.key === "Enter") {
+        const raw = hidBuffer.trim();
+        hidBuffer = "";
+        if (raw.length > 20) {
+          e.preventDefault();
+          handleQRCode(raw, "掃碼槍");
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        hidBuffer += e.key;
+      }
+    });
 
     // ─── 相機與 QR 掃描 ────────────────────────────────────────────────────────
     let currentStream = null;
@@ -520,13 +558,13 @@
         if (qr && qr.data && qr.data !== lastCode) {
           lastCode = qr.data;
           setTimeout(() => { lastCode = null; }, 1500); // 1.5s 同一碼靜默
-          handleQRCode(qr.data);
+          handleQRCode(qr.data, "相機");
         }
       }
       requestAnimationFrame(scanLoop);
     }
 
-    function handleQRCode(raw) {
+    function handleQRCode(raw, source = "相機") {
       let payload;
       try {
         payload = decodeJWT(raw);
@@ -551,16 +589,18 @@
 
       scannedCodes.set(id, Date.now());
 
-      // 視覺回饋
+      // 視覺回饋（僅相機框顯示時閃光）
       const wrapper = document.getElementById("camera-wrapper");
-      wrapper.classList.remove("flash");
-      void wrapper.offsetWidth; // reflow
-      wrapper.classList.add("flash");
-      wrapper.addEventListener("animationend", () => wrapper.classList.remove("flash"), { once: true });
+      if (wrapper.style.display !== "none") {
+        wrapper.classList.remove("flash");
+        void wrapper.offsetWidth; // reflow
+        wrapper.classList.add("flash");
+        wrapper.addEventListener("animationend", () => wrapper.classList.remove("flash"), { once: true });
+      }
 
       submitCheckin(id, name)
         .then(() => {
-          addLog(name, id, "ok");
+          addLog(name, id, "ok", source);
           showToast(`✅ ${name} 打卡成功`, "success");
         })
         .catch(err => {
