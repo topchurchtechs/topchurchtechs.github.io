@@ -55,7 +55,7 @@ function hideLoginChoice() {
 // 頁面載入時就初始化 LIFF
 function initLiff() {
     liff.init({
-        'liffId': '1657754998-PPirzTTc',
+        'liffId': '1657754998-43Wx5y06',
     }).then(function() {
         if (!liff.isLoggedIn()) {
             // 未登入 LINE
